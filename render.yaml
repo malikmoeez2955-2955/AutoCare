@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: autocare-reminder-app
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app
+    healthCheckPath: /api/health
+    envVars:
+      - key: AUTOCARE_SECRET
+        generateValue: true
+      - key: RENDER
+        value: "true"
