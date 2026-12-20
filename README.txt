@@ -36,8 +36,9 @@ This is a local development website on your computer, not a public internet-host
 
 
 REMINDER ALERTS — IMPORTANT
-- Each reminder stores a date, time, and alert preference: Notification or Alarm.
-- Notification mode uses the browser Notifications API. Allow notifications when Chrome asks, or enable them from the site settings.
-- Alarm mode plays a repeating sound and displays a dismissible alarm overlay while the AutoCare page is open.
-- Keep the AutoCare browser tab open and the computer awake for dependable local reminders. If the browser is closed, the computer is asleep, or the page is stopped, this local website cannot guarantee an alert. True background alerts while closed require a hosted push-notification service / installed app and additional setup.
+- In Reminders, press “Enable notifications + test sound” once and allow Chrome notifications. This click also unlocks audio playback.
+- When a reminder becomes due, AutoCare always shows an in-page alarm overlay. If sound was unlocked, Alarm mode repeats the sound; the overlay includes a manual Play alarm sound fallback.
+- Browser/OS notifications can still be blocked by site permissions, Windows Focus Assist/Do Not Disturb, or browser settings.
+- Keep the AutoCare tab open and the computer awake. This local website cannot alert after the browser is closed or the computer is asleep. Background push alerts require a hosted HTTPS service worker and push subscription setup.
+- The alert deduplication key was versioned in this release so reminders previously marked as alerted by older broken builds can fire again.
 - The first interaction with the page unlocks browser audio; this is a browser security requirement.

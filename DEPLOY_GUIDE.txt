@@ -1,0 +1,37 @@
+AUTOCARE — WEB DEPLOY + INSTALLABLE APP (PWA)
+
+WHAT THIS PACKAGE DOES
+- Prepares the Flask app for production startup with Gunicorn.
+- Adds an installable Progressive Web App manifest, icons and service worker.
+- The same hosted website can be installed on Android/Chrome as an app.
+- Keeps SQLite data in AUTOCARE_DATA_DIR when that environment variable is set.
+
+RAILWAY DEPLOY SETTINGS
+1. Push this complete folder to a GitHub repository.
+2. Create a Railway project and deploy from the GitHub repository.
+3. Set the start command to: gunicorn --bind 0.0.0.0:$PORT app:app
+4. Add a persistent Volume mounted at /data.
+5. Set variables:
+   AUTOCARE_DATA_DIR=/data
+   AUTOCARE_SECRET=<a long random secret generated privately>
+6. Generate a public domain and wait for the deployment to finish.
+7. Open the HTTPS URL and test registration, login, vehicles, expenses and reminders.
+
+IMPORTANT DATA NOTE
+SQLite is stored in the mounted /data volume. Without the volume, a redeploy/restart may lose data.
+Do not upload an existing local autocare.db to a public repository.
+Do not share AUTOCARE_SECRET or passwords in chat.
+
+INSTALL AS AN APP
+Android: open the public HTTPS site in Chrome > menu (three dots) > Install app / Add to Home screen.
+Desktop Chrome: use the Install icon in the address bar or menu > Install AutoCare.
+iPhone: open in Safari > Share > Add to Home Screen.
+
+PWA LIMITATIONS
+- This is an installable web app (PWA), not a native APK.
+- A public HTTPS URL is required for installation and service workers.
+- The service worker caches the app shell only; account/API data still needs internet.
+- Browser reminders are subject to browser/OS permissions and device sleep/background limits.
+
+LOCAL RUN
+Run START_AUTOCARE.bat as before. Localhost is considered a secure context by modern browsers.

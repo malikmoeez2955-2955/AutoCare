@@ -1,12 +1,26 @@
-from flask import Flask, request, jsonify, render_template, session
+from flask import Flask, request, jsonify, render_template, session, send_from_directory
 from werkzeug.security import generate_password_hash, check_password_hash
 import sqlite3, os
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-DB_PATH = os.path.join(BASE_DIR, 'autocare.db')
+DATA_DIR = os.environ.get('AUTOCARE_DATA_DIR', BASE_DIR)
+os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = os.path.join(DATA_DIR, 'autocare.db')
 app = Flask(__name__)
 app.secret_key = os.environ.get('AUTOCARE_SECRET', 'autocare-local-dev-key-change-before-deploy')
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_SECURE=os.environ.get('RENDER', '') == 'true')
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax')
+
+@app.get('/manifest.webmanifest')
+def pwa_manifest():
+    return send_from_directory(BASE_DIR, 'manifest.webmanifest', mimetype='application/manifest+json')
+
+@app.get('/service-worker.js')
+def pwa_service_worker():
+    response = send_from_directory(os.path.join(BASE_DIR, 'static'), 'service-worker.js', mimetype='application/javascript')
+    response.headers['Service-Worker-Allowed'] = '/'
+    response.headers['Cache-Control'] = 'no-cache'
+    return response
+
 
 def db():
     con = sqlite3.connect(DB_PATH)
@@ -146,12 +160,12 @@ def add_reminder():
     due_time=(d.get('due_time') or '09:00').strip()
     alert_mode=(d.get('alert_mode') or 'notification').strip()
     if not title or not due_date:return jsonify(error='Enter a reminder title and date.'),400
-    if alert_mode not in ['notification','alarm']:return jsonify(error='Choose notification or alarm.'),400
+    if alert_mode not in ['notification','alarm_notification','alarm']:return jsonify(error='Choose notification or alarm.'),400
     import re
-    if not re.fullmatch(r'([01]\\d|2[0-3]):[0-5]\\d',due_time):return jsonify(error='Enter a valid reminder time.'),400
+    if not re.fullmatch(r'(?:[01]\d|2[0-3]):[0-5]\d',due_time):return jsonify(error='Enter a valid reminder time.'),400
     with db() as con:
         cur=con.execute('INSERT INTO reminders(vehicle_id,title,due_date,due_time,alert_mode,status) VALUES(?,?,?,?,?,?)',
-                        (vid,title,due_date,due_time,alert_mode,'Pending'))
+                        (vid,title,due_date,due_time,('alarm_notification' if alert_mode=='alarm' else alert_mode),'Pending'))
     return jsonify(id=cur.lastrowid,ok=True),201
 @app.patch('/api/reminders/<int:rid>')
 def update_reminder(rid):
@@ -196,4 +210,65 @@ def comparison():
           (SELECT COUNT(*) FROM expenses e WHERE e.vehicle_id=v.id AND lower(e.category)<>'fuel') expense_entries
           FROM vehicles v WHERE v.user_id=? ORDER BY v.id''',(user_id,)).fetchall()
     return jsonify(vehicles=[dict(r) for r in rows])
-if __name__=='__main__': app.run(host='0.0.0.0',port=int(os.environ.get('PORT', 5050)),debug=False)
+
+
+@app.post('/api/chatbot')
+def chatbot():
+    user_id, err = require_user()
+    if err: return err
+    data = request.get_json(silent=True) or {}
+    question = (data.get('message') or '').strip()
+    if not question: return jsonify(error='Please type a question.'), 400
+    if len(question) > 2000: return jsonify(error='Please keep your message under 2000 characters.'), 400
+    q = question.lower().replace('’', "'")
+    with db() as con:
+        my_vehicles = con.execute('SELECT brand,model,vehicle_type,year FROM vehicles WHERE user_id=? ORDER BY id DESC',(user_id,)).fetchall()
+        totals = con.execute("""SELECT (SELECT COUNT(*) FROM vehicles WHERE user_id=?) vehicle_count,
+          (SELECT COUNT(*) FROM reminders r JOIN vehicles v ON v.id=r.vehicle_id WHERE v.user_id=? AND r.status='Pending') pending_count,
+          (SELECT COALESCE(SUM(e.amount),0) FROM expenses e JOIN vehicles v ON v.id=e.vehicle_id WHERE v.user_id=?) expense_total,
+          (SELECT COALESCE(SUM(m.cost),0) FROM maintenance m JOIN vehicles v ON v.id=m.vehicle_id WHERE v.user_id=?) maintenance_total""",(user_id,user_id,user_id,user_id)).fetchone()
+    vehicles_text = ', '.join(f"{v['brand']} {v['model']} ({v['vehicle_type']}{', '+str(v['year']) if v['year'] else ''})" for v in my_vehicles) or 'no vehicles added yet'
+    import re
+    def has(*terms): return any(t in q for t in terms)
+    def reply(text, topic='general'): return jsonify(answer=text, language='english', mode='AutoCare Copilot', topic=topic)
+    if re.search(r'\b(hi|hello|hey|good morning|good afternoon|good evening|salam|assalam)\b', q):
+        return reply('Hello! I’m AutoCare Copilot. What would you like to work through today? I can help diagnose common vehicle symptoms, plan maintenance, understand running costs, or guide you through the AutoCare features.')
+    if has('thank you','thanks','appreciate it'):
+        return reply('You’re welcome. If you share the vehicle model and any symptoms, I can make the next answer more specific.')
+    if has('my records','my garage','my vehicles','account summary','summarize my','summary of my'):
+        return reply(f"Here is your current AutoCare summary:\n\n• Vehicles: {totals['vehicle_count']}\n• Pending reminders: {totals['pending_count']}\n• Recorded expenses: PKR {totals['expense_total']:,.0f}\n• Maintenance spending: PKR {totals['maintenance_total']:,.0f}\n• Vehicles on file: {vehicles_text}\n\nThese figures are based on the records saved in your account.",'account')
+    if has('brake','brakes','braking','brake pedal'):
+        return reply('Braking problems should be treated as safety-critical. If the pedal or lever feels soft, braking distance increases, the vehicle pulls to one side, a warning light appears, or you hear grinding, stop somewhere safe and arrange a professional inspection. Do not continue driving to “test” the brakes. A mechanic should check the pads or shoes, discs or drums, fluid level, leaks and hydraulic system.','brakes')
+    if has('tyre','tire','tread','tyre pressure','tire pressure','puncture'):
+        return reply('For tyre care, use the pressure listed on the driver-door label or in the owner’s manual, and check it when the tyres are cold. Inspect tread depth, cracks, bulges and uneven wear. A bulge or exposed cord needs prompt professional attention. The maximum pressure printed on a tyre is not necessarily the correct everyday setting.','tyres')
+    if has('engine oil','oil change','oil grade','lubricant','oil viscosity'):
+        return reply('Choose engine oil using the exact viscosity and specification in the owner’s manual; do not select it by brand alone. Change intervals depend on the engine, oil specification, age and driving conditions. Check the level on level ground using the procedure in the manual. If the oil-pressure warning appears while the engine is running, stop safely and switch the engine off.','engine oil')
+    if has('battery','won’t start','wont start','not starting','no start','clicking','starter motor','dead battery'):
+        return reply('Let’s narrow down the starting problem. Do the dashboard lights come on normally? Do you hear a rapid clicking sound, one click, or no sound at all? Dim lights can point towards a weak battery or connection, while a single click can have several causes. Avoid shorting terminals or bypassing wiring. Have the battery, terminals and charging system tested safely.','starting')
+    if has('overheat','overheating','temperature warning','hot engine','radiator','coolant'):
+        return reply('If the temperature warning appears or steam is visible, pull over safely, switch the engine off and let it cool. Never open a hot radiator or coolant cap. Once cool, arrange an inspection for coolant leaks, the cooling fan, thermostat, radiator and coolant level. Continuing to drive while overheating can cause severe engine damage.','cooling')
+    if has('fuel average','fuel economy','mileage','fuel consumption','km per litre','km/l','poor average','low mileage'):
+        return reply('To measure fuel economy accurately, fill the tank consistently, reset the trip meter, then record the distance and litres used at the next fill. Divide kilometres travelled by litres consumed for km/L. Keep tyre pressure correct, maintain the air filter and spark plugs as specified, remove unnecessary load, and avoid long idling. Compare results over several fills rather than one trip.','fuel economy')
+    if has('smoke','burning smell','smell of fuel','fire','flames'):
+        return reply('If you notice smoke, flames or a strong burning or fuel smell, stop in a safe place, switch the engine off, move away from the vehicle and keep others clear. Do not touch hot or electrical components. Contact local emergency services if there is fire, a fuel leak or immediate danger.','urgent safety')
+    if has('chain','sprocket'):
+        return reply('For a motorcycle chain, follow the owner’s manual for slack and lubrication intervals. Check for stiff links, rust, damaged rollers and uneven adjustment. A chain that is too tight or too loose can be dangerous; have the chain, sprockets and wheel alignment inspected together.','motorcycle')
+    if has('air conditioning','air conditioner','car ac','ac not cooling','ac cooling'):
+        return reply('Weak air-conditioning can be caused by a dirty cabin filter, poor condenser airflow, a cooling-fan issue or a refrigerant-system fault. Note whether airflow is weak or strong but warm; that distinction helps narrow it down. Refrigerant handling and leak testing should be done by a qualified AC technician.','air conditioning')
+    if has('noise','knocking','rattling','squealing','grinding','vibration','shaking'):
+        return reply('A new noise or vibration is worth checking rather than guessing at. Note when it happens: while idling, accelerating, braking, turning, or at a particular speed. Also note where it seems to come from and whether any warning light is on. If the noise is severe, steering or braking feels different, or a warning light flashes, stop safely and arrange inspection.','diagnostics')
+    if has('clutch','gear shifting','gearbox','transmission','gear not'):
+        return reply('For clutch or gear-shifting trouble, note whether gears are difficult to select, the clutch pedal feels different, the engine speed rises without matching acceleration, or there is a leak or unusual noise. Avoid forcing the gear lever. A technician should inspect the clutch actuation, fluid where applicable, linkage and transmission.','transmission')
+    if has('maintenance','service schedule','checklist','routine service','preventive'):
+        return reply('A practical routine checklist:\n\n1. Engine oil and filters — follow the manufacturer’s interval and specification.\n2. Tyres — pressure, tread, damage and uneven wear.\n3. Brakes — pedal or lever feel, pads or shoes, discs or drums and leaks.\n4. Battery and charging — secure connections and warning signs.\n5. Lights, indicators, horn and wipers.\n6. Coolant and visible leaks — only inspect the cooling system when it is cool.\n7. Drive belt, chain or other model-specific items — follow the manual.\n\nThe correct schedule depends on the exact make, model, year and usage.','maintenance')
+    if has('reminder','alarm','notification'):
+        return reply('Open Reminders, select the vehicle, enter a title, and choose the due date and time. Select “Alarm sound + on-screen alert” if you want the in-page alarm. Then use the alert setup button and allow browser notifications. Keep the AutoCare tab open and the device awake. Browser notifications and sound can be blocked by browser permissions, and this local site cannot guarantee alerts after the browser is closed.','reminders')
+    if has('expense','cost','spending','budget','compare','comparison'):
+        return reply('Use Expenses for fuel, parts, insurance, registration, parking and other ownership costs. Use Maintenance for service jobs and their costs. Vehicle Comparison combines the specifications you entered with recorded fuel, maintenance and other expenses. For a fair comparison, record costs over the same time period and make sure each vehicle has similar data coverage.','costs')
+    if has('add vehicle','add a car','add a bike','register vehicle','vehicle category'):
+        return reply('Go to My Vehicles and add a vehicle. Choose Car, Bike, Rickshaw or Truck, then enter its brand and model. Add the year and specifications where known. Once saved, you can attach maintenance records, expenses and reminders to that vehicle.','app help')
+    if has('buy','purchase','which car','which bike','recommend a car','recommend a bike'):
+        return reply('I can help you compare options, but I need the context first: your budget, intended use, new or used preference, and the models you are considering. I can then compare practical factors such as reliability history, fuel economy, parts availability, safety equipment and expected maintenance.','buying guidance')
+    return reply('I’m following what you’re asking, but I need a little more context to give you a useful answer instead of guessing. If it is a vehicle issue, tell me the make, model, year, what you noticed, and when it happens. If it is about AutoCare, tell me which screen or feature you are using. I can provide practical guidance across maintenance, common symptoms, running costs and the app’s features.','clarification')
+
+if __name__=='__main__': app.run(host='127.0.0.1',port=5050,debug=False)
