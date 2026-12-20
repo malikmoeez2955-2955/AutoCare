@@ -1,4 +1,4 @@
-const CACHE_NAME = 'autocare-shell-v1';
+const CACHE_NAME = 'autocare-shell-v2-reminder-fix';
 const SHELL = [
   '/',
   '/static/style.css',
